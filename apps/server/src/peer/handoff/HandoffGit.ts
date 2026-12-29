@@ -450,7 +450,11 @@ const make = Effect.gen(function* () {
     {
       separator = "\0",
       ...options
-    }: { readonly env?: NodeJS.ProcessEnv; readonly separator?: string } = {},
+    }: {
+      readonly env?: NodeJS.ProcessEnv;
+      readonly separator?: string;
+      readonly allowNonZeroExit?: boolean;
+    } = {},
   ) =>
     Effect.suspend(() => {
       const decoder = new TextDecoder("utf-8");
@@ -1065,15 +1069,17 @@ const make = Effect.gen(function* () {
         const headSha = expectedSha ?? (yield* out(dir, ["rev-parse", "--verify", "HEAD"]));
         // A commit published only as a tag on origin is still reachable by the
         // destination clone, which fetches tags. Local tags prove nothing.
-        const remoteTags = yield* git(dir, ["ls-remote", "--tags", "origin"], {
-          allowNonZeroExit: true,
-        });
-        if (
-          remoteTags.exitCode === 0 &&
-          remoteTags.stdout
-            .split("\n")
-            .some((line) => line.split(/\s+/)[0] === headSha)
-        ) {
+        // Streamed: a large tag list would overflow the 1 MB stdout cap.
+        let tagged = false;
+        const remoteTags = yield* streamNullRecords(
+          dir,
+          ["ls-remote", "--tags", "origin"],
+          (line) => {
+            if (line.startsWith(`${headSha}\t`)) tagged = true;
+          },
+          { separator: "\n", allowNonZeroExit: true },
+        );
+        if (remoteTags.exitCode === 0 && tagged) {
           return;
         }
         return yield* new HandoffGitStepError({
